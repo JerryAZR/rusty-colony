@@ -1,0 +1,11 @@
+site_name: ColonyCore
+site_description: Colony simulation game with task-based automation
+docs_dir: docs
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+
+# NOTE: Navigation is auto-generated based on file structure.
+# Do not define a 'nav:' section here - MkDocs will automatically
+# build the navigation from the docs/ directory structure.
