@@ -1,221 +1,218 @@
-# Simplified ECS Model
+# ECS Model
 
 ## Overview
 
-ColonyCore uses a **simplified Entity-Component-System (ECS)** pattern that differs from full ECS frameworks (like Unity DOTS). This document clarifies our design decisions and constraints.
+ColonyCore uses [Bevy](https://bevyengine.org/)'s native ECS architecture. Bevy provides a high-performance, data-oriented ECS that directly models our colony simulation domain.
 
-## Key Differences from Full ECS
+## Bevy ECS Concepts
 
-| Aspect | Full ECS (Unity DOTS) | Our Simplified ECS |
-|--------|----------------------|-------------------|
-| **Entity IDs** | Typeless integer (`Entity`) | Typed IDs (`StructureId`, `AgentId`) |
-| **Components** | Pure data, dynamically added/removed | Defined at compile time, fixed per preset |
-| **Queries** | Runtime query by component types | Iterate over typed containers |
-| **Archetypes** | Automatic chunking by component combination | None - each preset has fixed layout |
+### Entities
 
-## Core Concepts
+Entities are lightweight unique identifiers (essentially just integers). In ColonyCore:
 
-### 1. Typed Entity IDs
+- **Resident (Robot)** - An entity with `Agent` tag component
+- **Structure** - An entity with `Structure` component
+- **Task** - An entity with `Task` component (can exist without being assigned)
+- **Item** - May be a component on an entity or an entity itself
 
-Instead of typeless entity IDs, we use strongly-typed IDs that make reference intent explicit:
-
-```csharp
-// Our approach - typed IDs make intent clear
-readonly record struct StructureId(int Value);
-readonly record struct AgentId(int Value);
-readonly record struct TaskId(int Value);
-
-StructureId wallId = new(42);     // Clearly a structure
-AgentId robotId = new(7);         // Clearly an agent
+```rust
+// Spawn a resident
+let resident = commands.spawn((
+    Agent,
+    Position { x: 10, y: 20 },
+    Energy { current: 100.0, max: 100.0 },
+    Inventory::default(),
+)).id();
 ```
 
-This is a design choice that prioritizes readability and type safety. If we need to change to typeless IDs later, the refactor is straightforward.
+### Components
 
-### 2. Presets (Fixed Component Layouts)
+Components are plain Rust structs that store data. They implement the `Component` trait via derive:
 
-We don't dynamically add/remove components. Instead, we define **presets** - entity types with fixed component configurations at compile time:
+```rust
+#[derive(Component)]
+struct Position { x: i32, y: i32 }
 
-```csharp
-// Preset definitions - components are fixed
-class AgentPreset
-{
-    // Always has these components
-    public Position Position;
-    public Energy Energy;
-    public Inventory Inventory;
-    public AgentState State;
+#[derive(Component)]
+struct Energy { current: f32, max: f32 }
+
+#[derive(Component)]
+struct Inventory { items: Vec<Item> }
+
+#[derive(Component)]
+struct TaskExecutor {
+    recipe: Recipe,
+    active_task: Option<Entity>, // Reference to task entity
 }
 
-class WallPreset
-{
-    public Position Position;
-    public StructureType Type = StructureType.Wall;
-    // No other components - walls are simple
-}
-
-class WorkstationPreset
-{
-    public Position Position;
-    public StructureType Type;
-    public TaskExecutor TaskExecutor;  // Always present
-    public Inventory Inventory;         // Always present
-}
+// Tag component (zero-sized)
+#[derive(Component)]
+struct Agent;
 ```
 
-### 3. Container-Based Iteration
+### Systems
 
-Systems iterate over typed containers rather than using ECS queries:
+Systems are functions that operate on queries of components. They contain all game logic:
 
-```csharp
-// System iteration over typed containers
-class TaskSystem
-{
-    private readonly List<WorkstationPreset> _workstations;
-    private readonly List<AgentPreset> _agents;
+```rust
+// Query all agents with energy that need recharging
+fn auto_recharge_system(
+    mut residents: Query<(&mut Energy, &Position), With<Agent>>,
+    chargers: Query<&Position, With<Charger>>,
+    time: Res<Time>,
+) {
+    for (mut energy, pos) in &mut residents {
+        energy.current -= ENERGY_DECAY * time.delta_secs();
 
-    public void Tick()
-    {
-        // Iterate over workstations - no query needed
-        foreach (var workstation in _workstations)
-        {
-            if (workstation.TaskExecutor.HasPendingTask)
-            {
-                AssignTask(workstation);
-            }
-        }
-    }
-
-    private void AssignTask(WorkstationPreset workstation)
-    {
-        // Find available agent - simple iteration
-        foreach (var agent in _agents)
-        {
-            if (agent.State.IsAvailable)
-            {
-                // Assign task
-                break;
-            }
+        if energy.current < CRITICAL_THRESHOLD {
+            // Find nearest charger and navigate there
         }
     }
 }
 ```
 
-### 4. No Archetype System
+### Resources
 
-Unlike full ECS, we don't need archetype chunking because:
-- Component layouts are fixed per preset
-- Systems know which presets they operate on
-- No runtime component addition/removal
+Resources are singleton data (only one instance exists):
 
-## Preset Catalog (Milestone 1)
+```rust
+#[derive(Resource)]
+struct GameConfig {
+    tick_rate: f32,
+    energy_decay_rate: f32,
+}
 
-| Preset | Components | Description |
-|--------|-----------|-------------|
-| **Agent** | Position, Energy, Inventory, AgentState | Robots that perform tasks |
-| **Wall** | Position, StructureType | Blocks movement, no functionality |
-| **StorageBox** | Position, StructureType, Inventory | Passive item storage |
-| **CoalMine** | Position, StructureType, TaskExecutor, Inventory | Produces coal (Workstation preset) |
-| **Charger** | Position, StructureType, TaskExecutor, Inventory | Consumes fuel, charges robots (Workstation preset) |
-
-## Comparison: Full ECS vs Our Model
-
-### Full ECS Approach
-```csharp
-// Create entity with dynamic components
-Entity entity = entityManager.CreateEntity();
-entityManager.AddComponent<Position>(entity);
-entityManager.AddComponent<Velocity>(entity);
-
-// Query entities with specific components
-EntityQuery query = entityManager.CreateEntityQuery(
-    ComponentType.ReadOnly<Position>(),
-    ComponentType.ReadWrite<Velocity>()
-);
-```
-
-### Our Simplified Approach
-```csharp
-// Create preset instance with fixed components
-var agent = new AgentPreset
-{
-    Position = new Position(10, 20),
-    Energy = new Energy(100),
-    Inventory = new Inventory(),
-    State = new AgentState()
-};
-_agents.Add(agent);
-
-// Iterate over typed container - no query needed
-foreach (var a in _agents)
-{
-    // Process agent
+#[derive(Resource, Default)]
+struct GameTime {
+    tick: u64,
 }
 ```
 
-## Design Rationale
+Access in systems:
 
-### Why Not Full ECS?
-
-1. **No Unity Dependency**: Full ECS requires Unity's DOTS framework. Our core library must be standalone .NET Standard 2.1.
-
-2. **Simpler Mental Model**: Typed IDs and fixed presets are easier to reason about than typeless entities and dynamic components.
-
-3. **No Query Complexity**: Systems iterate over known collections rather than building runtime queries.
-
-4. **Compile-Time Safety**: Typed IDs and fixed presets catch errors at compile time that would be runtime errors in full ECS.
-
-### When Would We Need Full ECS?
-
-- **Thousands of entities** with complex component combinations
-- **Dynamic entity composition** (adding/removing components at runtime)
-- **Cache-friendly iteration** over sparse component combinations
-- **Parallel job scheduling** for entity processing
-
-For ColonyCore's scale (~100-500 entities), our simplified model provides better developer experience without performance concerns.
-
-## ECS vs Data Objects
-
-The simplified ECS model applies **only to physical, simulated objects** that exist in the game world. Some entities are "data objects" that don't follow the ECS pattern:
-
-| Aspect | ECS Objects (Agents, Structures) | Data Objects (Tasks, Recipes) |
-|--------|----------------------------------|-------------------------------|
-| **Examples** | Agent, Wall, StorageBox, CoalMine, Charger | Task, Recipe, LogisticRoute |
-| **Has Position** | Yes - exists in world at coordinates | No - abstract data |
-| **Has Components** | Yes - Position, Inventory, etc. | No - just data fields |
-| **Simulated** | Yes - ticked each frame | No - state changes via system operations |
-| **Has ID** | Yes (`AgentId`, `StructureId`) | Yes (`TaskId`) - for tracking/references |
-| **Container Storage** | Stored in typed preset containers | Stored in appropriate system collections |
-
-```csharp
-// ECS Object - Agent (has components)
-class AgentPreset
-{
-    public Position Position;      // Component
-    public Energy Energy;          // Component
-    public Inventory Inventory;    // Component
-}
-
-// Data Object - Task (no components, just data)
-class Task
-{
-    public TaskId Id;                    // ID for tracking
-    public TaskType Type;                // Enum categorization
-    public TaskPriority Priority;        // Scheduling priority
-    public AgentId? AssignedAgentId;     // Reference to assignee
-    public StructureId? TargetStructureId; // Reference to target
-    // ... other task fields, but NO "components"
+```rust
+fn tick_system(mut game_time: ResMut<GameTime>) {
+    game_time.tick += 1;
 }
 ```
 
-Tasks, Recipes, and similar data objects are managed by their respective systems (TaskSystem, Recipe definitions) and don't participate in the ECS simulation loop.
+### Events
 
-## Migration Path
+Events are one-shot messages fired and consumed during a frame:
 
-If we later need full ECS:
+```rust
+#[derive(Event)]
+struct TaskCompleted {
+    task: Entity,
+    resident: Entity,
+}
 
-1. **IDs**: Typed IDs can be replaced with `Entity` integers (straightforward refactor)
-2. **Presets**: Convert to archetypes (each preset becomes an archetype)
-3. **Containers**: Replace with entity queries (system code changes more significantly)
-4. **Components**: Add chunk storage (memory layout changes)
+#[derive(Event)]
+struct EnergyCritical {
+    resident: Entity,
+}
+```
 
-The domain model (entities, components, systems) remains the same - only the implementation changes.
+Fire and consume:
+
+```rust
+// Fire event
+fn complete_task_system(
+    mut events: EventWriter<TaskCompleted>,
+) {
+    events.send(TaskCompleted { task, resident });
+}
+
+// Consume event
+fn on_task_completed(
+    mut events: EventReader<TaskCompleted>,
+) {
+    for event in events.read() {
+        // Handle completion
+    }
+}
+```
+
+## ColonyCore Entity Archetypes
+
+### Resident (Robot)
+
+Components:
+- `Agent` (tag)
+- `Position` - World coordinates
+- `Energy` - Current/max energy level
+- `Inventory` - Items carried
+- `TaskAssignment` (optional) - Currently assigned task
+
+```rust
+commands.spawn((
+    Agent,
+    Position { x: 0, y: 0 },
+    Energy { current: 100.0, max: 100.0 },
+    Inventory::default(),
+));
+```
+
+### Structures
+
+#### Wall
+- `Structure` (type: Wall)
+- `Position`
+
+#### Storage Box
+- `Structure` (type: StorageBox)
+- `Position`
+- `Inventory`
+
+#### Workstation (Coal Mine, Charger, etc.)
+- `Structure` (type: CoalMine/Charger)
+- `Position`
+- `Inventory`
+- `TaskExecutor`
+
+### Task
+
+Tasks are entities that exist independently:
+
+```rust
+commands.spawn((
+    Task {
+        task_type: TaskType::MineCoal,
+        priority: Priority::Normal,
+    },
+    TargetWorkstation(workstation_entity),
+));
+```
+
+## System Scheduling
+
+Systems run in the `FixedUpdate` schedule for deterministic simulation:
+
+```rust
+app.add_systems(FixedUpdate, (
+    energy_system,
+    logistics_system.before(task_system),
+    task_system,
+).chain());
+```
+
+The `.chain()` ensures systems run in order (energy → logistics → tasks).
+
+## Comparison: Previous Design vs Bevy ECS
+
+| Aspect | Previous (Custom) | Bevy ECS |
+|--------|-------------------|----------|
+| Entities | Typed IDs (`AgentId`) | Bevy `Entity` (integer) |
+| Components | Fixed presets | Dynamic, any combination |
+| Queries | Manual container iteration | Bevy `Query` system |
+| Systems | Classes with `Tick()` | Functions with `Query` params |
+| Events | Custom event bus | Bevy `EventWriter`/`EventReader` |
+| Scheduling | Manual call order | Bevy scheduler with dependencies |
+
+## Benefits of Bevy ECS
+
+1. **Battle-tested** - Used in production games
+2. **Performance** - Cache-friendly archetype storage
+3. **Parallelism** - Systems run in parallel when possible
+4. **Type Safety** - Compile-time query validation
+5. **Testability** - Easy to write unit tests for systems

@@ -35,24 +35,68 @@ flowchart TB
 
 ## Execution Model
 
-Both systems share the same **free robot pool** and execute in sequence:
+Task assignment and logistics are handled by a single coordination system to ensure proper priority ordering:
 
-```csharp
-Tick():
-    freeBots = GetAvailableRobots()
+```rust
+app.add_systems(FixedUpdate, robot_coordination_system);
+```
 
-    // 1. TaskSystem: Assign ready tasks to free bots
-    while freeBots.Any() and readyTasks.Any():
-        bot = freeBots.First()
-        task = GetNextReadyTask()
-        Assign(task, bot)
-        freeBots.Remove(bot)
+### Coordination System
 
-    // 2. LogisticsSystem: Assign delivery tasks to remaining bots
-    if freeBots.Any():
-        deliveries = PlanOptimalDeliveries(freeBots)
-        for (bot, delivery) in deliveries:
-            AssignDelivery(delivery, bot)
+One Bevy system handles all robot assignment to prevent race conditions:
+
+```rust
+fn robot_coordination_system(
+    mut commands: Commands,
+    pending_tasks: Query<(Entity, &Task, &Priority), Without<AssignedAgent>>,
+    available_agents: Query<(Entity, &Position), (With<Agent>, Without<TaskAssignment>)>,
+    consumers: Query<(Entity, &Position, &Inventory, &ConsumerNeeds)>,
+    providers: Query<(Entity, &Position, &Inventory), With<Provider>>,
+) {
+    // 1. Task assignment algorithm (priority: survival > paused > recurring > normal)
+    let task_assignments = assign_tasks(&pending_tasks, &available_agents);
+
+    // 2. Track which robots remain available
+    let assigned_robots: HashSet<Entity> = task_assignments.values().copied().collect();
+
+    // 3. Logistics algorithm runs on remaining robots
+    let remaining_robots: Vec<_> = available_agents
+        .iter()
+        .filter(|(e, _)| !assigned_robots.contains(e))
+        .collect();
+    let delivery_assignments = plan_deliveries(&consumers, &providers, &remaining_robots);
+
+    // 4. Apply all assignments
+    for (task, robot) in task_assignments {
+        commands.entity(robot).insert(TaskAssignment(task));
+    }
+    for (robot, delivery) in delivery_assignments {
+        commands.spawn((delivery, TaskAssignment(robot)));
+    }
+}
+```
+
+### Planner Functions
+
+The actual algorithms are pure functions separate from the system:
+
+```rust
+/// Task assignment planner - decides which robot gets which task
+fn assign_tasks(
+    tasks: &Query<(Entity, &Task, &Priority), Without<AssignedAgent>>,
+    robots: &Query<(Entity, &Position), (With<Agent>, Without<TaskAssignment>)>,
+) -> HashMap<Entity, Entity> {  // task -> robot
+    // Implementation: priority sorting, proximity matching, etc.
+}
+
+/// Logistics planner - matches supply/demand for remaining robots
+fn plan_deliveries(
+    consumers: &Query<(Entity, &Position, &Inventory, &ConsumerNeeds)>,
+    providers: &Query<(Entity, &Position, &Inventory), With<Provider>>,
+    available_robots: &[(Entity, &Position)],
+) -> Vec<(Entity, DeliveryTask)> {  // robot -> delivery
+    // Implementation: find needs, match with surplus, assign closest robot
+}
 ```
 
 ### Key Properties
@@ -132,27 +176,79 @@ Tick():
     3. Update inventory state
 ```
 
-## Public API (Conceptual)
+## ECS Components
 
-```csharp
-class LogisticsSystem
-{
-    // Workstation registration
-    void RegisterProvider(Position workstation, ItemType item, int quantity);
-    void RegisterConsumer(Position workstation, ItemType item, int desiredQuantity);
+### Provider Component
 
-    // Called each tick to reconcile supply/demand
-    void Reconcile(TaskSystem taskSystem, MapSystem mapSystem);
+```rust
+#[derive(Component)]
+struct Provider {
+    item_type: ItemType,
+    rate: f32, // Items per second produced
+}
+```
 
-    // Queries
-    int GetAvailableSupply(ItemType item, Position near);
-    int GetUnmetDemand(ItemType item);
+### Consumer Needs Component
+
+```rust
+#[derive(Component)]
+struct ConsumerNeeds {
+    // Item type -> desired quantity
+    needs: HashMap<ItemType, u32>,
+}
+```
+
+### Delivery Task Component
+
+```rust
+#[derive(Component)]
+struct DeliveryTask {
+    item: ItemType,
+    from: Entity, // Source structure
+    to: Entity,   // Destination structure
+    quantity: u32,
+}
+```
+
+## Logistics System
+
+```rust
+fn logistics_system(
+    mut commands: Commands,
+    available_agents: Query<(Entity, &Position), (With<Agent>, Without<TaskAssignment>)>,
+    consumers: Query<(Entity, &Position, &Inventory, &ConsumerNeeds)>,
+    providers: Query<(Entity, &Position, &Inventory), With<Provider>>,
+) {
+    for (consumer_entity, consumer_pos, consumer_inv, needs) in &consumers {
+        for (item_type, desired) in &needs.needs {
+            let current = consumer_inv.count(*item_type);
+            if current < *desired {
+                // Find provider with surplus
+                if let Some((provider_entity, _)) = find_provider_with_surplus(
+                    &providers, *item_type, *desired - current
+                ) {
+                    // Assign delivery task to available agent
+                    if let Some((agent, _)) = available_agents.iter().next() {
+                        commands.spawn((
+                            DeliveryTask {
+                                item: *item_type,
+                                from: provider_entity,
+                                to: consumer_entity,
+                                quantity: *desired - current,
+                            },
+                            TaskAssignment(agent),
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
 ```
 
 ## Implementation Notes
 
-- Logistics runs in the game tick loop, after survival needs but before task assignment
-- Workstations register their capabilities at placement time
-- Inventory changes (production/consumption) update registered state
-- Task submission respects task system constraints (see Task System spec)
+- Logistics system runs in `FixedUpdate` after the task system (`.after(task_system)`)
+- Workstations are entities with `Provider` or `ConsumerNeeds` components
+- Inventory changes are tracked via the `Inventory` component
+- Delivery tasks are spawned as entities with `DeliveryTask` and `TaskAssignment` components

@@ -23,48 +23,74 @@ Robots as colony residents instead of living creatures. No biological needs - in
 | Critical Threshold | 20% |
 
 ### Events
-- `OnEnergyCritical` - dropped below 20%
-- `OnEnergyDepleted` - reached 0%
-- `OnFullyCharged` - reached 100%
 
-## Architecture: Server/Client Model
+```rust
+#[derive(Event)]
+struct EnergyCritical { resident: Entity }
 
-### Centralized Systems (Server)
-| System | Responsibility |
-|--------|----------------|
-| TaskSystem | Global task queue, assignment logic |
-| NavigationSystem | Pathfinding, flow fields |
-| MapSystem | Tile grid, structures |
-| EnergySystem | Global energy configuration, charging stations |
+#[derive(Event)]
+struct EnergyDepleted { resident: Entity }
 
-### Per-Robot Components (Client)
-| Component | Owner System | Responsibility |
-|-----------|--------------|----------------|
-| TaskComponent | TaskSystem | Queries for tasks, tracks current task state |
-| EnergyComponent | EnergySystem | Tracks energy level, decides when to charge |
-| NavigationComponent | NavigationSystem | Queries paths, tracks position |
+#[derive(Event)]
+struct EnergyFullyCharged { resident: Entity }
+```
+
+## Architecture: ECS Systems
+
+### Systems (Functions)
+
+Systems are functions that query and operate on component data:
+
+| System Function | Responsibility |
+|-----------------|----------------|
+| `task_assignment` | Finds pending tasks, assigns to available robots |
+| `energy_decay` | Decreases energy over time based on activity |
+| `auto_recharge` | Robots with critical energy seek chargers |
+| `pathfinding` | Updates navigation paths |
+
+### Robot Components (Data Only)
+
+Components store data. Logic lives in systems:
+
+| Component | Data Stored |
+|-----------|-------------|
+| `Energy` | current: f32, max: f32 |
+| `Position` | x: i32, y: i32 |
+| `TaskAssignment` | task: Entity (optional) |
 
 ### Entity
-- **Robot** - ID + Position only (data container)
 
-## Robot Decision Flow
+- **Robot** - Entity ID with Energy, Position, TaskAssignment components attached
 
-Each update frame:
-```
-1. If EnergyComponent.NeedsCharging():
-       TaskComponent.InterruptTask()  // task goes back to queue
-       Navigate to nearest charging station
-       State = Charging
-   Else if not working and no task assigned:
-       task = TaskComponent.RequestTask()  // queries based on proximity + priority
-       if task != null:
-           Assign task
-           State = Working
-   Else if working:
-       Progress task work
-       If complete:
-           TaskComponent.CompleteTask()
-           State = Idle
+## Robot Behavior
+
+Robot behavior emerges from systems operating on component data:
+
+```rust
+/// Energy system: robots with critical energy create recharge tasks
+fn auto_recharge_system(
+    mut commands: Commands,
+    low_energy: Query<(Entity, &Energy, &Position), (With<Agent>, Without<TaskAssignment>)>,
+    chargers: Query<&Position, With<Charger>>,
+) {
+    for (robot, energy, pos) in &low_energy {
+        if energy.needs_charging() {
+            // Spawn survival task for this robot
+            commands.spawn((
+                Task { task_type: TaskType::Recharge },
+                RequiredWorker(robot),
+                Priority::Survival,
+            ));
+        }
+    }
+}
+
+impl Energy {
+    // Helper method for read-only check
+    fn needs_charging(&self) -> bool {
+        self.current < self.max * 0.2
+    }
+}
 ```
 
 ## Task System
@@ -99,6 +125,14 @@ Pending → Assigned → InProgress → Completed
 
 ## Update Order
 
-1. EnergySystem - decay energy per robot
-2. NavigationSystem - update positions
-3. TaskSystem - assign tasks, progress work, handle interruptions
+Systems run in `FixedUpdate` schedule:
+
+```rust
+app.add_systems(FixedUpdate, (
+    energy_decay,
+    auto_recharge.after(energy_decay),
+    task_assignment.after(auto_recharge),
+    task_execution.after(task_assignment),
+    pathfinding,
+).chain());
+```

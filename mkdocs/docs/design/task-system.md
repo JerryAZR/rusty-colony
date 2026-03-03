@@ -92,7 +92,7 @@ flowchart LR
     C --> D[Robot travels to<br/>Charger and recharges]
 ```
 
-Note: For Milestone 1, charging may be handled automatically by GameCore for simplicity. Future milestones will use the task system for this.
+Note: For Milestone 1, charging may be handled automatically by the energy system for simplicity. Future milestones will use the task system for this.
 
 ### Task Status Lifecycle
 
@@ -177,17 +177,29 @@ Workstations configured with repeat (e.g., "repeat 10" or "repeat forever") pref
 2. **Assignment**: Task System respects `WorkerId` — only that robot can be assigned (unless blocked by survival needs)
 3. **Timeout**: If the preferred worker doesn't accept the task within a threshold (e.g., tick timeout or survival needs), clear `WorkerId` and treat as a normal task
 
-```csharp
+```rust
 // When submitting recurring task
-task.WorkerId = previousWorker;
+commands.entity(task_entity).insert(PreferredWorker(previous_worker));
 
-// TaskSystem assignment logic
-if (task.WorkerId != null && task.WorkerId.IsAvailable) {
-    AssignTo(task, task.WorkerId);
-} else {
-    // Downgrade to normal task - clear preference
-    task.WorkerId = null;
-    // Add to normal queue with FIFO
+// TaskSystem assignment logic (in system)
+fn assign_tasks(
+    mut tasks: Query<(Entity, &Task, Option<&PreferredWorker>), Without<AssignedAgent>>,
+    mut agents: Query<(Entity, &mut AgentState), Without<TaskAssignment>>,
+) {
+    for (task_entity, task, preferred) in &tasks {
+        if let Some(preferred) = preferred {
+            // Try to assign to preferred worker
+            if let Ok((agent_entity, mut state)) = agents.get_mut(preferred.0) {
+                if state.is_available() {
+                    assign_task(&mut commands, task_entity, agent_entity);
+                    continue;
+                }
+            }
+            // Preferred worker unavailable - clear preference
+            commands.entity(task_entity).remove::<PreferredWorker>();
+        }
+        // Add to normal queue processing...
+    }
 }
 ```
 
@@ -211,101 +223,138 @@ See [Structures](structures.md#taskexecutor) for Recipe details.
 
 ### Task
 
-```
-- Id: TaskId
-- Status: TaskStatus
-- TargetStructure: StructureId?        (null = find suitable structure by recipe, set when assigned)
-- RequiredRecipe: Recipe?                (null when TargetStructure is set, else recipe to find)
-- WorkerId: ResidentId?             (null = any robot; non-null = required worker)
+```rust
+#[derive(Component)]
+struct Task {
+    task_type: TaskType,
+    status: TaskStatus,
+}
+
+// Optional components on task entity:
+// - TargetWorkstation(Entity) - specific workstation to work at
+// - RequiredRecipe(Recipe) - for finding suitable workstation
+// - PreferredWorker(Entity) - preferred robot for this task
+// - RequiredWorker(Entity) - only this robot can do this task
 ```
 
 **Examples:**
-- **Mining task**: `TargetStructure = coalMineStructureId`, `RequiredRecipe = null`
-- **Charging task**: `TargetStructure = null`, `RequiredRecipe = ConsumeFuel`
+- **Mining task**: Has `TargetWorkstation(coal_mine_entity)`
+- **Charging task**: Has `RequiredRecipe(Recipe::ConsumeFuel)`, no TargetWorkstation (system finds nearest charger)
 
-## Public API
+## System Design
 
-TaskSystem is **internal** to GameCore. GameCore orchestrates the tick loop and routes queries to appropriate systems.
+Task assignment runs in a unified coordination system alongside logistics (see [Logistics System](logistics-system.md)). This ensures proper priority ordering and prevents race conditions when assigning robots.
 
-### TaskSystem → GameCore Interface
+### Coordination System
 
-```csharp
-class TaskSystem
-{
-    // Called each tick by GameCore
-    void Tick(IRobotPool robotPool);
+```rust
+fn robot_coordination_system(
+    mut commands: Commands,
+    pending_tasks: Query<(Entity, &Task, &Priority), Without<AssignedAgent>>,
+    available_agents: Query<(Entity, &Position), (With<Agent>, Without<TaskAssignment>)>,
+    // ... other queries for logistics
+) {
+    // 1. Run task assignment planner (priority: survival > paused > recurring > normal)
+    let assignments = assign_tasks(&pending_tasks, &available_agents);
 
-    // Called by Workstation to submit tasks
-    TaskId SubmitTask(Workstation workstation, TaskPriority priority, ResidentId? preferredWorker = null);
+    // 2. Run logistics planner on remaining robots
+    // (see logistics-system.md)
 
-    // Called by Robot when survival need is critical (e.g., needs to charge)
-    TaskId SubmitSurvivalTask(ResidentId robotId, Recipe recipe);
-}
-
-enum TaskPriority
-{
-    Survival = 1,   // Highest - robot must charge/eat/etc
-    Paused = 2,     // Workstation reserved, any robot can take
-    Recurring = 3,  // Prefer same worker for continuity
-    Normal = 4,     // Lowest - FIFO order
+    // 3. Apply all assignments via commands
 }
 ```
 
-### Workstation Management (TBD)
+### Task Execution System
 
-The external API for configuring workstation task submission is **TBD** and depends on how workstations are managed. For example:
+Separate system for processing in-progress work:
 
-- Player configures "3 active mining tasks" on CoalMine
-- Workstation internally tracks active vs. max tasks
-- Workstation calls `TaskSystem.SubmitTask(workstation, TaskPriority.Normal)` as needed
+```rust
+fn task_execution_system(
+    mut tasks: Query<(Entity, &mut Task, &AssignedAgent)>,
+    mut agents: Query<&mut AgentState>,
+    mut events: EventWriter<TaskCompleted>,
+    time: Res<Time>,
+)
 
-### Robot Pool
+/// Handles paused tasks and survival needs
+fn survival_task_system(
+    mut commands: Commands,
+    low_energy: Query<(Entity, &Energy, &Position), (With<Agent>, Without<TaskAssignment>)>,
+    chargers: Query<&Position, With<Charger>>,
+)
+```
 
-Robots are managed at the GameCore level (or dedicated RobotSystem), shared between TaskSystem and LogisticsSystem:
+### Spawning Tasks
 
-```csharp
-interface IRobotPool
-{
-    IReadOnlyList<ResidentId> GetAvailableRobots();  // Not currently working
-    ResidentId GetNearestAvailable(Position near);
-    void Assign(Robot robot, Task task);
-    void Release(Robot robot, Task completedTask);  // May set preferred worker for recurring
+Tasks are spawned as entities with components:
+
+```rust
+// Workstation submits a task
+commands.spawn((
+    Task {
+        task_type: TaskType::MineCoal,
+        status: TaskStatus::Pending,
+    },
+    Priority::Normal,
+    TargetWorkstation(workstation_entity),
+));
+
+// Robot submits survival task (charging)
+commands.spawn((
+    Task {
+        task_type: TaskType::Recharge,
+        status: TaskStatus::Pending,
+    },
+    Priority::Survival,
+    RequiredWorker(robot_entity), // Only this robot can do it
+));
+```
+
+### Querying State
+
+Use Bevy queries to get task state:
+
+```rust
+// Get all pending tasks
+fn get_pending_tasks(
+    pending: Query<(Entity, &Task, &Priority), With<Pending>>
+) {
+    for (entity, task, priority) in &pending {
+        // Process task
+    }
+}
+
+// Get agent's current task
+fn get_agent_task(
+    agent: Entity,
+    assignments: Query<&TaskAssignment>,
+    tasks: Query<&Task>,
+) -> Option<&Task> {
+    let assignment = assignments.get(agent).ok()?;
+    tasks.get(assignment.0).ok()
 }
 ```
 
-### TaskSystem → Presentation
+### Events
 
-TaskSystem does not expose a public query API directly. GameCore routes queries:
-
-| Query | Handler |
-|-------|---------|
-| Get all tasks | GameCore.GetTasks() |
-| Get tasks by status | GameCore.GetTasksByStatus(TaskStatus) |
-| Get task at workstation | GameCore.GetTaskAt(Position) |
-| Get robot's current task | GameCore.GetRobotTask(ResidentId) |
-
-**Implementation choice**: Use polling (query each frame) or event-driven (subscribe to changes).
-
-```csharp
-// Option 1: Polling
-foreach (var task in gameCore.GetTasksByStatus(TaskStatus.InProgress)) {
-    RenderTaskProgress(task);
+```rust
+#[derive(Event)]
+struct TaskAssigned {
+    task: Entity,
+    agent: Entity,
 }
 
-// Option 2: Events
-gameCore.Events.OnTaskStatusChanged += (taskId, oldStatus, newStatus) => {
-    // Handle transition
-};
-```
+#[derive(Event)]
+struct TaskCompleted {
+    task: Entity,
+    agent: Entity,
+}
 
-### Events (TaskSystem → GameCore)
-
-```csharp
-class TaskEvents
-{
-    public event Action<TaskId, TaskStatus> OnTaskStatusChanged;
-    public event Action<TaskId> OnTaskCompleted;  // For recipe completion, inventory updates
-    public event Action<ResidentId, TaskId> OnTaskAssigned;  // Robot started traveling
+#[derive(Event)]
+struct TaskStatusChanged {
+    task: Entity,
+    old_status: TaskStatus,
+    new_status: TaskStatus,
 }
 ```
 
@@ -317,8 +366,8 @@ class TaskEvents
 
 ## Implementation Notes
 
-- Tasks should be structs for value semantics
-- Workstations are reference types (classes) for mutability
-- TaskSystem manages reservation state
-- GameCore orchestrates task processing in tick loop
-- Unity subscribes to events and queries state for rendering
+- Tasks are entities with `Task` component
+- Workstations are entities with `TaskExecutor` component
+- Reservation is handled via the `TaskAssignment` component on agents
+- Systems run in `FixedUpdate` schedule for deterministic simulation
+- Bevy's event system handles state change notifications

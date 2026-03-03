@@ -4,31 +4,57 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is the **documentation directory** for ColonyCore, a Unity-based colony simulation game. The mkdocs folder contains design specifications that drive the implementation in the parent directory.
+This is the **documentation directory** for ColonyCore, a Rust-based colony simulation game built with [Bevy](https://bevyengine.org/). The mkdocs folder contains design specifications that drive the implementation.
+
+## Tech Stack
+
+- **Language**: Rust
+- **Engine**: Bevy (native ECS game engine)
+- **Docs**: MkDocs for design documentation
+
+## Documentation Structure
+
+- [index.md](docs/index.md) - Project overview
+- [design/architecture.md](docs/design/architecture.md) - Bevy ECS architecture
+- [design/ecs-model.md](docs/design/ecs-model.md) - How Bevy ECS maps to colony entities
+- [design/task-system.md](docs/design/task-system.md) - Workstation task management
+- [design/logistics-system.md](docs/design/logistics-system.md) - Resource transport and delivery
+- [design/robot-colony.md](docs/design/robot-colony.md) - Robot behavior design
+- [design/structures.md](docs/design/structures.md) - Building and workstation specs
+- [ROADMAP.md](docs/ROADMAP.md) - Milestone planning
+
+## Architecture Summary
+
+ColonyCore uses **Bevy ECS**:
+
+- **Components** - Plain data structs (`Position`, `Energy`, `Inventory`)
+- **Entities** - IDs that group components (residents, structures, tasks)
+- **Systems** - Functions that query and modify component data
+- **Resources** - Singleton data (`GameConfig`, `GameTime`)
+- **Events** - One-shot messages between systems
+
+Simulation systems run in `FixedUpdate` schedule for deterministic behavior.
 
 ## Build Commands
 
 ```bash
 # Serve documentation locally (from mkdocs/ directory)
+cd mkdocs
 mkdocs serve
 
 # Build static site
 mkdocs build
 ```
 
-## Documentation Structure
+For the Rust project (when implemented):
 
-- [index.md](docs/index.md) - Project overview
-- [design/architecture.md](docs/design/architecture.md) - Core architecture, API design, Unity integration
-- [design/task-system.md](docs/design/task-system.md) - Workstation task management specification
-- [design/logistics-system.md](docs/design/logistics-system.md) - Resource transport and delivery specification
-- [ROADMAP.md](docs/ROADMAP.md) - Milestone planning
+```bash
+# Run the game
+cargo run
 
-## Architecture Summary
+# Run tests
+cargo test
 
-ColonyCore uses a **Service-Based Architecture** with **Entity Component Pattern**:
-
-- **GameCore** - Entry point facade holding references to each system
-- **TaskSystem** - Manages workstation tasks (mining, crafting, fueling)
-- **MapSystem** - Manages 2D tile grid
-- **LogisticsSystem** - Orchestrates resource flow between workstations
+# Check compilation
+cargo check
+```

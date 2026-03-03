@@ -4,10 +4,11 @@ Colony simulation game with task-based automation and survival pressure.
 
 ## Overview
 
-- Core logic is a standalone .NET Standard 2.1 library
-- Unity serves as the presentation layer only
-- Fully testable without Unity
+- Built with [Bevy](https://bevyengine.org/) - Rust-based game engine with native ECS
+- Bevy's ECS architecture directly models the colony simulation domain
+- Test-friendly design - systems can be unit tested with Bevy's test infrastructure
 
 ## Documentation
 
-- [Architecture](design/architecture.md) - Core architecture and API design
+- [Architecture](design/architecture.md) - Core architecture using Bevy ECS
+- [ECS Model](design/ecs-model.md) - How Bevy ECS maps to colony entities

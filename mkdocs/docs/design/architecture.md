@@ -2,226 +2,215 @@
 
 ## Core Philosophy
 
-- **Core is independent** - Fully playable as a library, no Unity dependencies
-- **Separation of concerns** - Each system manages its own domain
-- **Testable** - Core can be unit tested without Unity
+- **Native ECS** - Leverage Bevy's ECS for all simulation state
+- **Data-oriented** - Components are plain data, logic lives in systems
+- **Testable** - Systems can be tested with Bevy's test infrastructure
 
 ## Project Structure
 
 ```
 ColonyCore/
 ├── src/
-│   └── ColonyCore.Core/
-│       ├── ColonyCore.Core.csproj
-│       └── ColonyCore/
-│           ├── GameCore.cs           # Entry point
-│           ├── Entities/
-│           │   ├── Resident.cs       # ID + position only
-│           │   ├── Task.cs
-│           │   └── Tile.cs
-│           ├── Systems/
-│           │   ├── TaskSystem.cs     # Task queue, assignment
-│           │   └── MapSystem.cs      # Tile grid
-│           └── Events/
-│               └── GameEvents.cs     # Push notifications
+│   ├── main.rs              # Entry point
+│   ├── lib.rs               # Library exports
+│   ├── components/          # ECS component definitions
+│   │   ├── resident.rs      # Position, Energy, Inventory
+│   │   ├── structure.rs     # StructureType, TaskExecutor
+│   │   └── task.rs          # Task, TaskAssignment
+│   ├── systems/             # ECS systems
+│   │   ├── task_system.rs   # Task queue, assignment
+│   │   ├── logistics.rs     # Resource transport
+│   │   ├── energy.rs        # Energy decay, recharging
+│   │   └── map.rs           # Tile grid
+│   ├── resources/           # Singleton resources
+│   │   ├── game_time.rs     # Tick counter
+│   │   └── config.rs        # Game parameters
+│   └── events/              # Event definitions
+│       └── game_events.rs   # Task completed, etc.
 └── tests/
-    └── ColonyCore.Core.Tests/
+    └── integration_tests.rs
 ```
 
 ## Architecture Pattern
 
-### Service-Based Architecture
+### Bevy ECS Architecture
 
-`GameCore` acts as the facade, holding references to each system. Systems are independent and communicate through well-defined APIs.
+ColonyCore uses Bevy's native ECS:
+
+- **Entities** - Lightweight IDs representing residents, structures, items
+- **Components** - Data attached to entities (Position, Energy, Inventory)
+- **Systems** - Functions that query and modify component data
+- **Resources** - Singleton data (game config, tick counter)
+- **Events** - One-shot messages between systems
 
 ```
-GameCore
-    ├── TaskSystem (manages task queue, assignment)
-    └── MapSystem (manages tile grid)
+App
+├── Startup Systems (spawn initial entities)
+└── Update Systems
+    ├── energy_system (decay energy, trigger recharge)
+    ├── logistics_system (monitor supply/demand, create tasks)
+    ├── task_system (assign tasks to available robots)
+    └── map_system (update tile states)
 ```
 
-### Entity Component Pattern
+## Component Design
 
-Each system manages its own "component" data for entities:
+### Resident (Robot) Components
 
-- **Resident** - Owns: ID, position, energy level (0-100), inventory (items carried)
-  - Each robot manages its own energy decay and auto-recharge behavior
-- **TaskSystem** - Owns: assigned task, task state per resident
-- **NavigationSystem** (future) - Owns: path, target, movement state
+```rust
+#[derive(Component)]
+struct Position { x: i32, y: i32 }
 
-## Interaction Model
+#[derive(Component)]
+struct Energy { current: f32, max: f32 }
 
-### Write Operations (modify state)
+#[derive(Component)]
+struct Inventory { items: Vec<Item> }
 
-Only these two methods modify game state:
-
-- `Tick()` - advance simulation by one fixed interval
-- `AddTask(task)` - player adds a task
-
-**Note:** Unlike the original `Update(deltaTime)`, `Tick()` uses a fixed interval to ensure deterministic simulation. Variable delta time is handled in Unity's rendering layer via interpolation.
-
-### Read Operations (presentation)
-
-All other APIs are read-only for querying state:
-
-- `GetAllResidents()` - all residents with positions
-- `GetResident(id)` - single resident
-- `GetTile(x, y)` - single tile
-- `GetPendingTasks()` - queued tasks
-- `GetNeedLevel(residentId, needType)` - robot's need levels (e.g., energy)
-
-### Event System (push for one-shot changes)
-
-Events notify Unity when something important happens:
-
-```csharp
-public class GameEvents
-{
-    public event Action<TaskId> OnTaskCompleted;
-    public event Action<ResidentId, string> OnNeedCritical;  // residentId, needType
-    public event Action<IReadOnlyList<Position>> OnMapChanged;
-}
+#[derive(Component)]
+struct Agent; // Tag component for resident entities
 ```
 
-**Pattern:**
-- Events fire with minimal data (IDs, not full objects)
-- Unity subscribes to events
-- On event, Unity calls Get* methods to query actual state
+### Structure Components
 
-## API Design
+```rust
+#[derive(Component)]
+struct Structure { structure_type: StructureType }
 
-### GameCore
+#[derive(Component)]
+struct TaskExecutor { recipe: Recipe, active_task: Option<Task> }
 
-```csharp
-public class GameCore
-{
-    // Lifecycle
-    void Initialize();
-    void ConfigureFixedTick(float tickInterval); // e.g., 0.016f for 60 ticks/sec
-
-    // Called at fixed intervals (deterministic simulation)
-    void Tick();  // Advance by one fixed interval
-
-    // Write operations (only these modify state)
-    void AddTask(TaskDefinition definition);
-
-    // Read operations (presentation - current state)
-    IReadOnlyList<Resident> GetAllResidents();
-    Resident GetResident(ResidentId id);
-    Tile GetTile(int x, int y);
-    IReadOnlyList<GameTask> GetPendingTasks();
-    GameTask GetTask(TaskId id);
-    float GetNeedLevel(ResidentId resident, string needType); // e.g., energy level (0-100)
-
-    // Read operations (interpolation - dual snapshots for smooth rendering)
-    IReadOnlyList<Resident> GetCurrentResidents();   // Most recent tick
-    IReadOnlyList<Resident> GetPreviousResidents();  // Previous tick (for lerp)
-
-    // Events (one-shot notifications)
-    GameEvents Events { get; }
-}
+#[derive(Component)]
+struct Inventory { items: Vec<Item>, capacity: usize }
 ```
 
-### GameEvents
+## System Design
 
-```csharp
-public class GameEvents
-{
-    // Fired when a task transitions to Completed
-    public event Action<TaskId> OnTaskCompleted;
+### System Scheduling
 
-    // Fired when a need drops below critical threshold
-    public event Action<ResidentId, string> OnNeedCritical;
+Systems run in a fixed-timestep schedule for deterministic simulation:
 
-    // Fired when tiles are modified (digging, building)
-    public event Action<IReadOnlyList<Position>> OnMapChanged;
-}
+```rust
+app.add_systems(FixedUpdate, (
+    energy_system,
+    logistics_system.before(task_system),
+    task_system,
+    map_system,
+).chain());
 ```
 
-### TaskSystem
+### Example: Energy System
 
-- **Ordering**: FIFO for "ready" tasks (dependencies met)
-- Tasks declare prerequisites; only enter queue when ready
-- Residents pick from front of queue based on proximity or priority
+```rust
+fn energy_system(
+    mut residents: Query<(&mut Energy, &Position, &Inventory), With<Agent>>,
+    time: Res<Time>,
+) {
+    for (mut energy, pos, inventory) in &mut residents {
+        energy.current -= ENERGY_DECAY_RATE * time.delta_seconds();
 
-### MapSystem
-
-- 2D grid of tiles
-- Each tile: position, occupied flag, type (optional)
-- Fires `OnMapChanged` when tiles modified
-- Query API for pathfinding integration
-
-## Testing Strategy
-
-- Core library has zero Unity dependencies
-- Unit tests instantiate GameCore directly
-- Integration tests mock event handlers for assertions
-- Unity project only handles: rendering, input, audio
-
-## Unity Integration
-
-Unity project imports Core as:
-- **Package** (recommended), or
-- **Git submodule**
-
-### Simulation Loop (Deterministic)
-
-Simulation runs at a fixed tick rate (e.g., 60 ticks/sec). This ensures deterministic behavior regardless of frame rate.
-
-```csharp
-public class GameBootstrap : MonoBehaviour
-{
-    public float tickInterval = 1f / 60f; // 60 ticks/sec
-    private float _accumulator;
-
-    void Update(float deltaTime)
-    {
-        _accumulator += deltaTime;
-        while (_accumulator >= tickInterval)
-        {
-            _gameCore.Tick();
-            _accumulator -= tickInterval;
+        if energy.current < CRITICAL_THRESHOLD {
+            // Trigger auto-recharge behavior
         }
     }
 }
 ```
 
-### Rendering Loop (Interpolated)
+### Example: Task Assignment System
 
-Unity's Update interpolates visual positions between previous and current tick state. This creates smooth animation that lags by one tick.
+```rust
+fn task_system(
+    mut commands: Commands,
+    available_robots: Query<(Entity, &Position), (With<Agent>, Without<TaskAssignment>)>,
+    pending_tasks: Query<(Entity, &Task, &Position), Without<AssignedAgent>>,
+    mut events: EventWriter<TaskAssigned>,
+) {
+    // Match available robots to pending tasks
+}
+```
 
-```csharp
-void Update()
-{
-    float t = _accumulator / tickInterval; // 0-1 interpolation factor
+## Interaction Model
 
-    foreach (var resident in _gameCore.GetCurrentResidents())
-    {
-        var prev = _gameCore.GetPreviousResidents().First(r => r.Id == resident.Id);
-        transform.position = Vector3.Lerp(prev.Position, resident.Position, t);
+### Simulation Tick
+
+The simulation advances via Bevy's `FixedUpdate` schedule:
+
+```rust
+app.insert_resource(Time::<Fixed>::from_hz(60.0));
+```
+
+All simulation systems run in `FixedUpdate` for deterministic behavior.
+
+### Adding Tasks
+
+Player input or logistics systems spawn task entities:
+
+```rust
+commands.spawn((
+    Task { task_type: TaskType::MineCoal },
+    Position { x, y },
+    TargetStructure(structure_entity),
+));
+```
+
+### Querying State
+
+Systems query the World for current state:
+
+```rust
+// Get all residents
+fn get_residents(residents: Query<(Entity, &Position, &Energy), With<Agent>>) {
+    for (entity, pos, energy) in &residents {
+        // Process resident
     }
 }
 ```
 
-### API Usage Summary
+### Events
 
-Unity calls:
+Events notify systems of state changes:
 
-- `GameCore.ConfigureFixedTick(interval)` at startup
-- `GameCore.Tick()` in fixed-timestep loop (deterministic)
-- `GameCore.GetCurrentResidents()` / `GetPreviousResidents()` for interpolated rendering
-- `GameCore.AddTask()` from UI event handlers
-- `GameCore.Get*()` for query-only rendering
-- Subscribes to `GameCore.Events.*` for state changes
+```rust
+#[derive(Event)]
+struct TaskCompleted { task: Entity, resident: Entity }
+
+#[derive(Event)]
+struct EnergyCritical { resident: Entity }
+
+#[derive(Event)]
+struct MapChanged { positions: Vec<Position> }
+```
+
+## Testing Strategy
+
+Bevy provides test infrastructure for ECS systems:
+
+```rust
+#[test]
+fn test_energy_decay() {
+    let mut app = App::new();
+    app.add_systems(Update, energy_system);
+
+    let resident = app.world_mut().spawn((
+        Energy { current: 100.0, max: 100.0 },
+        Agent,
+    )).id();
+
+    app.update();
+
+    let energy = app.world().get::<Energy>(resident).unwrap();
+    assert!(energy.current < 100.0);
+}
+```
 
 ## MVP Scope
 
 ### Must Have
 
-- [ ] TaskSystem with FIFO-ready queue
-- [ ] MapSystem with tile grid
-- [ ] Per-robot energy management (self-managed decay, auto-recharge)
-- [ ] Resident entity with inventory (can carry items)
+- [ ] Task system with task entities and assignment
+- [ ] Map as tile entities or resource
+- [ ] Energy component with decay system
+- [ ] Resident entity with Position, Energy, Inventory components
 
 ### Future Extensibility
 

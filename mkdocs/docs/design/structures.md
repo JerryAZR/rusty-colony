@@ -45,12 +45,16 @@ StructureType
 ## Structure Instance
 
 ```
-- Id: StructureId
-- Type: StructureType
-- Position: Position (single tile for Milestone 1)
-- IsBlocked: bool  // Whether this structure blocks movement
-- TaskExecutor: TaskExecutor?  // Present on Workstation types
-- Inventory: Inventory?  // Present on StorageBox, Workstation types
+```rust
+// Structure entity components:
+// - Entity (implicit, the entity ID)
+// - Structure (marker component)
+// - StructureType (enum)
+// - Position
+// - BlocksMovement (marker for walls, workstations)
+// - TaskExecutor (for workstations)
+// - Inventory (for storage and workstations)
+```
 ```
 
 ## Component Definitions
@@ -60,12 +64,17 @@ StructureType
 Holds items and declares what this structure provides/needs (for logistics):
 
 ```
-- Items: Dictionary<ItemType, int>
-- MaxSlots: int           // Max different item types
-- MaxStackSize: int      // Max per item type
-- Priority: InventoryPriority  // Active (workstation) or Passive (storage)
-- Provides: HashSet<ItemType>   // Items this structure produces/holds
-- Demands: HashSet<ItemType>    // Items this structure needs
+```rust
+#[derive(Component)]
+struct Inventory {
+    items: HashMap<ItemType, u32>,
+    max_slots: usize,       // Max different item types
+    max_stack_size: u32,   // Max per item type
+    priority: InventoryPriority,
+    provides: HashSet<ItemType>,  // Items this structure produces/holds
+    demands: HashSet<ItemType>,   // Items this structure needs
+}
+```
 ```
 
 **Priority:** Determines logistics priority
@@ -97,8 +106,14 @@ Defines what task is performed at this location:
 
 ```
 - TaskType: TaskType              // what kind of work
-- Inputs: Dictionary<ItemType, int>   // items consumed
-- Outputs: Dictionary<ItemType, int>  // items produced
+```rust
+struct Recipe {
+    inputs: HashMap<ItemType, u32>,
+    outputs: HashMap<ItemType, u32>,
+    duration: f32,
+    worker_power: f32,  // positive = consumes, negative = produces/charges
+}
+```
 - Duration: float                     // time to complete in seconds
 - WorkerPower: float                   // power consumed/produced by worker
                                          // positive = consumes, negative = produces/charges
@@ -126,9 +141,11 @@ StructureType
     └── Assembler (future)  // Configurable recipe
 ```
 
-```csharp
-enum InventoryPriority
-{
+```rust
+#[derive(Component)]
+struct InventoryPriority(Priority);
+
+enum Priority {
     Active,    // Workstation - logistics actively moves items to/from
     Passive,   // Storage - buffer only, never moves to/from passive
 }
