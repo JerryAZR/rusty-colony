@@ -12,3 +12,5 @@ Colony simulation game with task-based automation and survival pressure.
 
 - [Architecture](design/architecture.md) - Core architecture using Bevy ECS
 - [ECS Model](design/ecs-model.md) - How Bevy ECS maps to colony entities
+- [Component Catalog](design/component-catalog.md) - All components and entity combinations
+- [Systems Catalog](design/systems-catalog.md) - All systems and data access patterns
